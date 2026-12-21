@@ -131,45 +131,92 @@ class UpdateInventoryStockAPIView(APIView):
 
 # ── Database context helpers ──────────────────────────────────────────────────
 
-def _fetch_db_context(question: str) -> str:
-    """
-    Decide which tables are relevant to the question and fetch a concise
-    JSON snapshot to pass to the LLM as context.
+def _fetch_db_context(question: str, history: list = None) -> str:
 
-    Returns an empty string when the question seems unrelated to the database.
-    """
-    q = question.lower()
+    history = history or []
 
-    # Keywords that suggest each domain
-    wants_products  = any(w in q for w in ["product", "item", "stock", "price", "inventory", "sku"])
-    wants_categories = any(w in q for w in ["category", "categories", "type", "group"])
-    wants_suppliers  = any(w in q for w in ["supplier", "vendor", "supply", "manufacturer", "contact"])
+    # Combine recent user messages with current question
+    previous_questions = " ".join(
+        message["content"]
+        for message in history
+        if message["role"] == "user"
+    )
 
-    if not (wants_products or wants_categories or wants_suppliers):
-        return ""   # Not a DB question — let the LLM answer from its own knowledge
+    q = (previous_questions + " " + question).lower()
+
+    wants_products = any(
+        w in q for w in [
+            "product", "products", "item", "items",
+            "stock", "price", "inventory", "sku",
+            "lowest", "highest", "quantity"
+        ]
+    )
+
+    wants_categories = any(
+        w in q for w in [
+            "category", "categories", "type", "group"
+        ]
+    )
+
+    wants_suppliers = any(
+        w in q for w in [
+            "supplier", "suppliers", "vendor",
+            "supply", "manufacturer", "contact"
+        ]
+    )
+
+    if not (
+        wants_products or wants_categories or wants_suppliers
+    ):
+        return ""
 
     parts = []
 
     if wants_categories or wants_products:
-        cats = list(Category.objects.values("id", "name"))
-        if cats:
-            parts.append(f"Categories ({len(cats)} total):\n" + json.dumps(cats, default=str))
+
+        cats = list(
+            Category.objects.values("id", "name")
+        )
+
+        parts.append(
+            "Categories:\n" + json.dumps(cats, default=str)
+        )
 
     if wants_products:
+
         products = list(
             Product.objects
             .select_related("category")
-            .annotate(stock=Coalesce("inventory__quantity", Value(0)))
-            .values("id", "name", "selling_price", "stock", "category__name")
-            [:50]   # cap to avoid huge prompts
+            .annotate(
+                stock=Coalesce(
+                    "inventory__quantity",
+                    Value(0)
+                )
+            )
+            .values(
+                "id",
+                "name",
+                "selling_price",
+                "stock",
+                "category__name"
+            )[:50]
         )
-        if products:
-            parts.append(f"Products ({len(products)} shown, may be truncated):\n" + json.dumps(products, default=str))
+
+        parts.append(
+            "Products:\n" + json.dumps(products, default=str)
+        )
 
     if wants_suppliers:
-        suppliers = list(Supplier.objects.values("id", "name", "email", "phone")[:30])
-        if suppliers:
-            parts.append(f"Suppliers ({len(suppliers)} shown):\n" + json.dumps(suppliers, default=str))
+
+        suppliers = list(
+            Supplier.objects.values(
+                "id", "name", "email", "phone"
+            )[:30]
+        )
+
+        parts.append(
+            "Suppliers:\n" + json.dumps(suppliers, default=str)
+        )
 
     return "\n\n".join(parts)
 
@@ -198,6 +245,7 @@ def _build_prompt(question: str, db_context: str) -> str:
 def AiConversation(request):
 
     question = (request.data.get("message") or "").strip()
+
     conversation_id = request.data.get("conversation_id")
 
     if not question:
@@ -213,7 +261,8 @@ def AiConversation(request):
         )
 
     try:
-        # 1. Create a unique Redis key for this conversation
+
+        # 1. Identify user
         user_id = (
             request.user.pk
             if request.user.is_authenticated
@@ -222,51 +271,83 @@ def AiConversation(request):
 
         redis_key = f"chat:{user_id}:{conversation_id}"
 
-        # 2. Retrieve previous conversation history
+        # 2. Retrieve previous conversation
         stored_history = redis.get(redis_key)
 
-        if stored_history:
-            history = json.loads(stored_history)
+        history = json.loads(stored_history) if stored_history else []
+
+        # 3. Fetch database context using current
+        # question AND previous conversation
+        db_context = _fetch_db_context(
+            question,
+            history
+        )
+
+        # 4. Create system instructions
+        system_prompt = """
+You are an intelligent inventory management assistant.
+
+Your responsibilities:
+- Answer questions about products, inventory, categories and suppliers.
+- Remember and understand previous messages in the conversation.
+- Understand follow-up questions such as "which one?",
+  "what about its price?" and "tell me more".
+- Use the supplied database records for inventory information.
+- Never invent stock quantities, product prices or supplier details.
+- If database information is missing, explain that clearly.
+- Be friendly, helpful and concise.
+"""
+
+        if db_context:
+
+            system_prompt += f"""
+
+CURRENT DATABASE INFORMATION:
+
+{db_context}
+
+Use these records for current inventory information.
+"""
+
         else:
-            history = []
 
-        # 3. Fetch database context
-        db_context = _fetch_db_context(question)
+            system_prompt += """
 
-        # 4. Build system prompt
-        system_prompt = _build_prompt(question, db_context)
+No new database information was retrieved for this question.
+You can use the previous conversation to understand the user's intent.
+Do not invent current inventory information.
+"""
 
-        # 5. Build messages for Groq
+        # 5. Build messages in the correct order
         messages = [
             {
                 "role": "system",
-                "content": (
-                    "You are an inventory management assistant. "
-                    "Use the supplied database records for inventory "
-                    "questions. If the records do not contain the answer, "
-                    "say so clearly."
-                )
+                "content": system_prompt
             }
         ]
 
-        # Add previous conversation
+        # Add previous conversation ONCE
         messages.extend(history)
 
-        # Add current question
+        # Add current question ONCE
         messages.append({
             "role": "user",
-            "content": system_prompt
+            "content": question
         })
 
-        # 6. Call Groq
+        # 6. Send messages to Groq
         chat_completion = client.chat.completions.create(
-            messages=messages + history,
+            messages=messages,
             model="openai/gpt-oss-20b",
+            temperature=0.3
         )
 
         answer = chat_completion.choices[0].message.content
 
-        # 7. Save current conversation
+        if not answer:
+            raise ValueError("The AI returned an empty response.")
+
+        # 7. Save current interaction
         history.append({
             "role": "user",
             "content": question
@@ -277,26 +358,36 @@ def AiConversation(request):
             "content": answer
         })
 
-        # Keep only the latest 20 messages
+        # 8. Keep latest 20 messages
         history = history[-20:]
 
-        # 8. Save history in Redis for 24 hours
+        # 9. Save in Redis for 24 hours
         redis.set(
             redis_key,
             json.dumps(history),
             ex=86400
         )
 
+        # 10. Return response
         return Response({
+
             "message": answer,
+
             "conversation_id": conversation_id,
-            "used_db_context": bool(db_context)
+
+            "used_db_context": bool(db_context),
+
+            "history_messages": len(history)
+
         }, status=status.HTTP_200_OK)
 
     except Exception:
+
         logger.exception("AI conversation request failed")
 
         return Response(
-            {"error": "Unable to process your request right now."},
+            {
+                "error": "Unable to process your request right now."
+            },
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
