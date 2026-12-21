@@ -1,11 +1,9 @@
 from django.test import TestCase
-from django.test import override_settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework.test import APITestCase
 from unittest.mock import patch
 
 from .models import Category, Inventory, Product, Supplier
-from .views import _fetch_db_context
 
 
 class InventoryModelTests(TestCase):
@@ -138,35 +136,3 @@ class InventoryApiTests(APITestCase):
             {"error": "Unable to process your request right now."},
         )
         self.assertIn("provider error with sensitive details", logs.output[0])
-
-
-class AiDatabaseContextCacheTests(TestCase):
-    def setUp(self):
-        category = Category.objects.create(name="Food")
-        product = Product.objects.create(
-            category=category,
-            name="Rice",
-            purchase_price="10.00",
-            selling_price="12.00",
-        )
-        Inventory.objects.create(product=product, quantity=5)
-
-    @override_settings(
-        CACHES={
-            "default": {
-                "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
-            }
-        }
-    )
-    def test_database_context_is_reused_from_cache(self):
-        from django.core.cache import cache
-
-        cache.clear()
-
-        with self.assertNumQueries(2):
-            first_context = _fetch_db_context("show products")
-
-        with self.assertNumQueries(0):
-            second_context = _fetch_db_context("show products")
-
-        self.assertEqual(second_context, first_context)

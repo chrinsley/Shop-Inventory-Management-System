@@ -5,7 +5,6 @@ from django.db import transaction
 from django.db.models import Value
 from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
-from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework.generics import ListAPIView
 from .serializer import InventorySerializer, StockUpdateSerializer
@@ -144,14 +143,6 @@ def _fetch_db_context(question: str) -> str:
     if not (wants_products or wants_categories or wants_suppliers):
         return ""   # Not a DB question — let the LLM answer from its own knowledge
 
-    cache_key = (
-        "shopinventory:ai-db-context:"
-        f"{int(wants_products)}:{int(wants_categories)}:{int(wants_suppliers)}"
-    )
-    cached_context = cache.get(cache_key)
-    if cached_context is not None:
-        return cached_context
-
     parts = []
 
     if wants_categories or wants_products:
@@ -175,9 +166,7 @@ def _fetch_db_context(question: str) -> str:
         if suppliers:
             parts.append(f"Suppliers ({len(suppliers)} shown):\n" + json.dumps(suppliers, default=str))
 
-    context = "\n\n".join(parts)
-    cache.set(cache_key, context, timeout=30)
-    return context
+    return "\n\n".join(parts)
 
 
 def _build_prompt(question: str, db_context: str) -> str:
