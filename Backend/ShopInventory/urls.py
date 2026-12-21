@@ -1,6 +1,6 @@
 from django.urls import path
 
-from .views import CategoryViewSet, InventoryListAPIView, ProductViewSet, SupplierViewSet, AiConversation, gemini, UpdateInventoryStockAPIView
+from .views import CategoryViewSet, InventoryListAPIView, ProductViewSet, SupplierViewSet, AiConversation, UpdateInventoryStockAPIView
 
 from rest_framework import routers
 
@@ -13,7 +13,6 @@ urlpatterns = router.urls
 
 urlpatterns += [
     path('ai-conversation/', AiConversation, name='ai-conversation'),  
-    path('gemini/', gemini, name='gemini'),
      path(
         "inventory/",
         InventoryListAPIView.as_view(),
