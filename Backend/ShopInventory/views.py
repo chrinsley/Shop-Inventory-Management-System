@@ -260,7 +260,7 @@ def AiConversation(request):
 
         # 6. Call Groq
         chat_completion = client.chat.completions.create(
-            messages=messages,
+            messages=messages + history,
             model="openai/gpt-oss-20b",
         )
 
