@@ -33,8 +33,7 @@ redis = Redis(
     token=os.getenv("UPSTASH_REDIS_REST_TOKEN")
 )
 
-redis.set("product", "bar")
-value = redis.get("foo")
+
 
 logger = logging.getLogger(__name__)
 
@@ -197,68 +196,107 @@ def _build_prompt(question: str, db_context: str) -> str:
 
 @api_view(["POST"])
 def AiConversation(request):
-    """
-    POST /api/ai/chat/
-    Body: { "message": "How many products are in stock?" }
 
-    Flow:
-      1. Inspect the question for DB-related keywords.
-      2. If relevant → fetch a live DB snapshot → inject into the prompt.
-      3. Send the enriched prompt to Groq and return the answer.
-    """
     question = (request.data.get("message") or "").strip()
+    conversation_id = request.data.get("conversation_id")
 
     if not question:
         return Response(
             {"error": "message is required"},
-            status=status.HTTP_400_BAD_REQUEST,
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not conversation_id:
+        return Response(
+            {"error": "conversation_id is required"},
+            status=status.HTTP_400_BAD_REQUEST
         )
 
     try:
-        # 1. Pull relevant DB records (empty string if not a DB question)
+        # 1. Create a unique Redis key for this conversation
+        user_id = (
+            request.user.pk
+            if request.user.is_authenticated
+            else "anonymous"
+        )
+
+        redis_key = f"chat:{user_id}:{conversation_id}"
+
+        # 2. Retrieve previous conversation history
+        stored_history = redis.get(redis_key)
+
+        if stored_history:
+            history = json.loads(stored_history)
+        else:
+            history = []
+
+        # 3. Fetch database context
         db_context = _fetch_db_context(question)
 
-        # 2. Build the prompt
-        prompt = _build_prompt(question, db_context)
+        # 4. Build system prompt
+        system_prompt = _build_prompt(question, db_context)
 
-        # 3. Call Groq
-        
+        # 5. Build messages for Groq
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are an inventory management assistant. "
+                    "Use the supplied database records for inventory "
+                    "questions. If the records do not contain the answer, "
+                    "say so clearly."
+                )
+            }
+        ]
+
+        # Add previous conversation
+        messages.extend(history)
+
+        # Add current question
+        messages.append({
+            "role": "user",
+            "content": system_prompt
+        })
+
+        # 6. Call Groq
         chat_completion = client.chat.completions.create(
-            messages=[
-
-                 {
-            "role": "system",
-            "content": (
-                "You are an inventory management assistant. "
-                "When database records are provided, use them to "
-                "answer questions about expenses, suppliers, budgets and "
-                "categories. Do not tell the user to run SQL queries. "
-                "If the records do not contain the answer, say so."
-            ),
-        },
-                {
-                    "role": "user",
-                    "content": prompt,
-                }
-            ],
-           
+            messages=messages,
             model="openai/gpt-oss-20b",
         )
 
         answer = chat_completion.choices[0].message.content
 
-        return Response(
-            {
-                "message": answer,
-                "used_db_context": bool(db_context),   # handy for debugging
-            },
-            status=status.HTTP_200_OK,
+        # 7. Save current conversation
+        history.append({
+            "role": "user",
+            "content": question
+        })
+
+        history.append({
+            "role": "assistant",
+            "content": answer
+        })
+
+        # Keep only the latest 20 messages
+        history = history[-20:]
+
+        # 8. Save history in Redis for 24 hours
+        redis.set(
+            redis_key,
+            json.dumps(history),
+            ex=86400
         )
+
+        return Response({
+            "message": answer,
+            "conversation_id": conversation_id,
+            "used_db_context": bool(db_context)
+        }, status=status.HTTP_200_OK)
 
     except Exception:
         logger.exception("AI conversation request failed")
+
         return Response(
             {"error": "Unable to process your request right now."},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
-
