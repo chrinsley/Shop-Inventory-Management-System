@@ -5,6 +5,7 @@ from django.db import transaction
 from django.db.models import Value
 from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
+from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework.generics import ListAPIView
 from .serializer import InventorySerializer, StockUpdateSerializer
@@ -20,11 +21,14 @@ from rest_framework.views import APIView
 from rest_framework.exceptions import ValidationError
 from rest_framework import status
 from rest_framework.response import Response
+import logging
 import json
 from groq import Groq
 import os
 from dotenv import load_dotenv
 load_dotenv()
+
+logger = logging.getLogger(__name__)
 
 api_key = os.getenv("_API_KEY")
 
@@ -140,6 +144,14 @@ def _fetch_db_context(question: str) -> str:
     if not (wants_products or wants_categories or wants_suppliers):
         return ""   # Not a DB question — let the LLM answer from its own knowledge
 
+    cache_key = (
+        "shopinventory:ai-db-context:"
+        f"{int(wants_products)}:{int(wants_categories)}:{int(wants_suppliers)}"
+    )
+    cached_context = cache.get(cache_key)
+    if cached_context is not None:
+        return cached_context
+
     parts = []
 
     if wants_categories or wants_products:
@@ -163,7 +175,9 @@ def _fetch_db_context(question: str) -> str:
         if suppliers:
             parts.append(f"Suppliers ({len(suppliers)} shown):\n" + json.dumps(suppliers, default=str))
 
-    return "\n\n".join(parts)
+    context = "\n\n".join(parts)
+    cache.set(cache_key, context, timeout=30)
+    return context
 
 
 def _build_prompt(question: str, db_context: str) -> str:
@@ -195,7 +209,7 @@ def AiConversation(request):
     Flow:
       1. Inspect the question for DB-related keywords.
       2. If relevant → fetch a live DB snapshot → inject into the prompt.
-      3. Send the enriched prompt to Gemini and return the answer.
+      3. Send the enriched prompt to Groq and return the answer.
     """
     question = (request.data.get("message") or "").strip()
 
@@ -212,7 +226,7 @@ def AiConversation(request):
         # 2. Build the prompt
         prompt = _build_prompt(question, db_context)
 
-        # 3. Call Gemini  ← correct google-genai SDK usage
+        # 3. Call Groq
         
         chat_completion = client.chat.completions.create(
             messages=[
@@ -246,9 +260,10 @@ def AiConversation(request):
             status=status.HTTP_200_OK,
         )
 
-    except Exception as e:
+    except Exception:
+        logger.exception("AI conversation request failed")
         return Response(
-            {"error": str(e)},
+            {"error": "Unable to process your request right now."},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
 

@@ -30,7 +30,7 @@ The Shop Inventory Management System gives businesses a simple way to track inve
 - Django
 - Django REST Framework
 - PostgreSQL-ready configuration with SQLite fallback for local development
-- Redis support for cache configuration
+- Redis-backed 30-second cache for AI database context
 - AI integrations via Groq / Google GenAI
 
 ### Frontend
