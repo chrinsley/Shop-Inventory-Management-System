@@ -10,3 +10,4 @@ groq==1.7.0
 python-dotenv==1.2.4
 django-redis>=6.0,<7
 redis>=6.0,<7
+upstash_redis
