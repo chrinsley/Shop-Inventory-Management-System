@@ -7,10 +7,7 @@ from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework.generics import ListAPIView
-
 from .serializer import InventorySerializer, StockUpdateSerializer
-
-
 from .models import Category, Product, Supplier, Inventory
 from .serializer import (
     CategorySerializer,
@@ -23,17 +20,14 @@ from rest_framework.views import APIView
 from rest_framework.exceptions import ValidationError
 from rest_framework import status
 from rest_framework.response import Response
-from google import genai
 import json
 from groq import Groq
-import re
 import os
 from dotenv import load_dotenv
 load_dotenv()
 
 api_key = os.getenv("_API_KEY")
-client = genai.Client(api_key=api_key)
-# GEMINI_MODEL = "gemini-3.1-flash-live-preview"  # use a model that actually exists
+
 client = Groq(
     api_key=api_key,
 )
@@ -258,20 +252,3 @@ def AiConversation(request):
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
 
-@api_view(['POST'])
-def gemini(request):
-    question = request.data.get('message')
-    client = genai.Client()
-    interaction = client.interactions.create(
-    model="gemini-3.8-flash",
-    input=question
-)
-
-
-    return Response(
-                {
-                    "message": interaction.output_text,
-                   
-                },
-                status=status.HTTP_200_OK,
-            )
