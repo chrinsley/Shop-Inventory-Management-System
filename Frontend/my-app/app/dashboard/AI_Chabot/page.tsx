@@ -102,7 +102,7 @@ export default function AiChatPage() {
 
       // Send message + conversation ID to Django
       const response = await instance.post<ConversationResponse>(
-        "/api/ai/chat/",
+        "/api/ai-conversation/",
         {
           conversation_id: conversationId,
           message: text,
