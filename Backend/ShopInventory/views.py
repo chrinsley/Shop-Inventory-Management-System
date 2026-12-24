@@ -43,7 +43,6 @@ client = Groq(
     api_key=api_key,
 )
 
-# ── Standard CRUD viewsets ────────────────────────────────────────────────────
 
 class CategoryViewSet(viewsets.ModelViewSet):
     queryset = Category.objects.all()
@@ -129,7 +128,7 @@ class UpdateInventoryStockAPIView(APIView):
                 "error": e.messages
             })
 
-# ── Database context helpers ──────────────────────────────────────────────────
+
 
 def _fetch_db_context(question: str, history: list = None) -> str:
 
@@ -239,7 +238,6 @@ def _build_prompt(question: str, db_context: str) -> str:
         )
 
 
-# ── AI conversation endpoint ──────────────────────────────────────────────────
 
 @api_view(["POST"])
 def AiConversation(request):
@@ -262,7 +260,7 @@ def AiConversation(request):
 
     try:
 
-        # 1. Identify user
+       
         user_id = (
             request.user.pk
             if request.user.is_authenticated
@@ -271,54 +269,52 @@ def AiConversation(request):
 
         redis_key = f"chat:{user_id}:{conversation_id}"
 
-        # 2. Retrieve previous conversation
+    
         stored_history = redis.get(redis_key)
 
         history = json.loads(stored_history) if stored_history else []
 
-        # 3. Fetch database context using current
-        # question AND previous conversation
+       
         db_context = _fetch_db_context(
             question,
             history
         )
 
-        # 4. Create system instructions
+       
         system_prompt = """
-You are an intelligent inventory management assistant.
+        You are an intelligent inventory management assistant.
 
-Your responsibilities:
-- Answer questions about products, inventory, categories and suppliers.
-- Remember and understand previous messages in the conversation.
-- Understand follow-up questions such as "which one?",
-  "what about its price?" and "tell me more".
-- Use the supplied database records for inventory information.
-- Never invent stock quantities, product prices or supplier details.
-- If database information is missing, explain that clearly.
-- Be friendly, helpful and concise.
-"""
+        Your responsibilities:
+        - Answer questions about products, inventory, categories and suppliers.
+        - Remember and understand previous messages in the conversation.
+        - Understand follow-up questions such as "which one?",
+        "what about its price?" and "tell me more".
+        - Use the supplied database records for inventory information.
+        - Never invent stock quantities, product prices or supplier details.
+        - If database information is missing, explain that clearly.
+        - Be friendly, helpful and concise.
+        """
 
         if db_context:
 
             system_prompt += f"""
 
-CURRENT DATABASE INFORMATION:
+            CURRENT DATABASE INFORMATION:
 
-{db_context}
+            {db_context}
 
-Use these records for current inventory information.
-"""
+            Use these records for current inventory information.
+            """
 
         else:
 
             system_prompt += """
 
-No new database information was retrieved for this question.
-You can use the previous conversation to understand the user's intent.
-Do not invent current inventory information.
-"""
+            No new database information was retrieved for this question.
+            You can use the previous conversation to understand the user's intent.
+            Do not invent current inventory information.
+            """
 
-        # 5. Build messages in the correct order
         messages = [
             {
                 "role": "system",
@@ -326,16 +322,15 @@ Do not invent current inventory information.
             }
         ]
 
-        # Add previous conversation ONCE
+       
         messages.extend(history)
 
-        # Add current question ONCE
+       
         messages.append({
             "role": "user",
             "content": question
         })
 
-        # 6. Send messages to Groq
         chat_completion = client.chat.completions.create(
             messages=messages,
             model="openai/gpt-oss-20b",
@@ -347,7 +342,7 @@ Do not invent current inventory information.
         if not answer:
             raise ValueError("The AI returned an empty response.")
 
-        # 7. Save current interaction
+     
         history.append({
             "role": "user",
             "content": question
@@ -358,17 +353,16 @@ Do not invent current inventory information.
             "content": answer
         })
 
-        # 8. Keep latest 20 messages
+        
         history = history[-20:]
 
-        # 9. Save in Redis for 24 hours
+    
         redis.set(
             redis_key,
             json.dumps(history),
             ex=86400
         )
 
-        # 10. Return response
         return Response({
 
             "message": answer,
